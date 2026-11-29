@@ -151,10 +151,10 @@ $('reset').addEventListener('click',resetTimer);
    log-spectrum with its average removed, so it describes the *shape* of the
    sound and not how loud it is. A learned warcry is a short sequence of those
    frames; we slide it along the live audio and score the similarity.        */
-const SR=44100, N=1024, HOP=512, NB=24, TEMPLATE_KEY='bo-warcry-template-v1', SENS_KEY='bo-warcry-strictness';
+let SR=48000; const N=1024, HOP=512, NB=24, TEMPLATE_KEY='bo-warcry-template-v1', SENS_KEY='bo-warcry-strictness';
 const hann=new Float32Array(N);for(let i=0;i<N;i++)hann[i]=.5-.5*Math.cos(2*Math.PI*i/(N-1));
 const edges=[];for(let i=0;i<=NB;i++)edges.push(150*Math.pow(9000/150,i/NB));
-const bandBins=[];for(let b=0;b<NB;b++){const lo=Math.max(1,Math.floor(edges[b]*N/SR));const hi=Math.max(lo+1,Math.floor(edges[b+1]*N/SR));bandBins.push([lo,hi])}
+let bandBins=[];function buildBands(){bandBins=[];for(let b=0;b<NB;b++){const lo=Math.max(1,Math.floor(edges[b]*N/SR));const hi=Math.max(lo+1,Math.floor(edges[b+1]*N/SR));bandBins.push([lo,hi])}}buildBands();
 // radix-2 FFT
 const rev=new Uint16Array(N);for(let i=0;i<N;i++){let r=0,x=i;for(let b=0;b<10;b++){r=(r<<1)|(x&1);x>>=1}rev[i]=r}
 const cosT=new Float32Array(N/2),sinT=new Float32Array(N/2);for(let i=0;i<N/2;i++){cosT[i]=Math.cos(2*Math.PI*i/N);sinT[i]=-Math.sin(2*Math.PI*i/N)}
@@ -169,9 +169,9 @@ function analyseFrame(){ // win -> {f: unit-length mean-removed log bands, e: me
  return{f,e}}
 
 let template=null; // {frames:[Float32Array], w:[weights], wsum}
-function loadTemplate(){try{const t=JSON.parse(localStorage.getItem(TEMPLATE_KEY)||'null');if(t&&t.frames&&t.frames.length){template=buildTemplate(t.frames.map(a=>Float32Array.from(a)),t.energy)}}catch(e){}}
+function loadTemplate(){try{const t=JSON.parse(localStorage.getItem(TEMPLATE_KEY)||'null');if(t&&t.frames&&t.frames.length){template=buildTemplate(t.frames.map(a=>Float32Array.from(a)),t.energy);template.sr=t.sr||48000}}catch(e){}}
 function buildTemplate(frames,energy){const peak=Math.max(...energy);const w=energy.map(e=>Math.sqrt(e/peak));return{frames,energy,w,wsum:w.reduce((a,b)=>a+b,0)}}
-function saveTemplate(){try{localStorage.setItem(TEMPLATE_KEY,JSON.stringify({frames:template.frames.map(a=>Array.from(a,v=>+v.toFixed(4))),energy:template.energy}))}catch(e){}}
+function saveTemplate(){try{localStorage.setItem(TEMPLATE_KEY,JSON.stringify({frames:template.frames.map(a=>Array.from(a,v=>+v.toFixed(4))),energy:template.energy,sr:template.sr}))}catch(e){}}
 function refreshLearnUI(){
  const on=!!stream;$('learn').disabled=!on&&true;$('learn').disabled=!on;$('forget').disabled=!template;
  $('learn').textContent=learning?'Cancel teaching':(template?'Teach again':'Teach the warcry');
@@ -184,7 +184,7 @@ function drawThresh(){$('sensVal').textContent=threshold().toFixed(2);$('meterTh
 sens.addEventListener('input',()=>{drawThresh();try{localStorage.setItem(SENS_KEY,sens.value)}catch(e){}});drawThresh();
 
 let learning=false, learnPhase=0, learnFrames=[], learnEnergy=[], preroll=[], ring=[], lastTrigger=0, noise=1e-6, prevChunk=new Float32Array(HOP), peakHold=0, lastMeter=0;
-const MAX_LEARN_FRAMES=Math.round(2.2*SR/HOP);
+
 
 function onChunk(chunk){
  win.set(prevChunk,0);win.set(chunk,HOP);prevChunk=chunk;
@@ -212,11 +212,11 @@ function learnStep(fr){
   if(fr.e>Math.max(noise*8,4e-5)){learnPhase=1;learnFrames=preroll.map(p=>p.f);learnEnergy=preroll.map(p=>p.e);$('learnState').textContent='Got it, recording the warcry…'}
   return}
  learnFrames.push(fr.f);learnEnergy.push(fr.e);
- if(learnFrames.length>=MAX_LEARN_FRAMES){
+ if(learnFrames.length>=Math.round(2.2*SR/HOP)){
   const peak=Math.max(...learnEnergy);let a=0,b=learnEnergy.length-1;
   while(a<b&&learnEnergy[a]<peak*.03)a++;while(b>a&&learnEnergy[b]<peak*.03)b--;
   if(b-a<12){cancelLearning('That sound was too short. Press “Teach the warcry” and try again.');return}
-  template=buildTemplate(learnFrames.slice(a,b+1),learnEnergy.slice(a,b+1));saveTemplate();
+  template=buildTemplate(learnFrames.slice(a,b+1),learnEnergy.slice(a,b+1));template.sr=SR;saveTemplate();
   learning=false;ring=[];peakHold=0;refreshLearnUI();
   startTimer('audio');$('status').textContent='Warcry learned — timer started.'}
 }
@@ -224,34 +224,55 @@ $('learn').addEventListener('click',()=>{if(learning)cancelLearning('Teaching ca
 $('forget').addEventListener('click',()=>{template=null;try{localStorage.removeItem(TEMPLATE_KEY)}catch(e){}ring=[];peakHold=0;$('meterFill').style.width='0';refreshLearnUI()});
 
 /* ================= Audio capture ================= */
-let workletURL=null;
-function stopListening(){
+let workletURL=null, procNode=null;
+function showErr(prefix,e){const m=`${prefix} (${e&&e.name?e.name:'Error'}${e&&e.message?': '+e.message:''})`;console.error(prefix,e);$('listenState').textContent=m}
+function stopListening(keepMsg){
  learning=false;
+ if(procNode){try{procNode.disconnect()}catch(e){}procNode=null}
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
- if(audioCtx)audioCtx.close();audioCtx=null;
- $('listen').textContent='Enable audio trigger';$('listenState').textContent='Audio trigger is off.';$('meterFill').style.width='0';refreshLearnUI()}
+ if(audioCtx)audioCtx.close().catch(()=>{});audioCtx=null;
+ $('listen').textContent='Enable audio trigger';if(keepMsg!==true)$('listenState').textContent='Audio trigger is off.';$('meterFill').style.width='0';refreshLearnUI()}
 async function enableListening(){
  if(stream){stopListening();return}
  if(!navigator.mediaDevices?.getDisplayMedia){$('listenState').textContent='This browser does not support tab audio capture. Try desktop Chrome or Edge.';return}
  try{
   stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
   const track=stream.getAudioTracks()[0];
-  if(!track){stopListening();$('listenState').textContent='No shared audio track. Re-share the game tab and enable “Share tab audio”.';return}
-  audioCtx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:SR});
-  if(!audioCtx.audioWorklet){stopListening();$('listenState').textContent='This browser lacks AudioWorklet support. Try a recent Chrome or Edge.';return}
-  if(!workletURL){const code=`class P extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(${HOP});this.n=0}process(i){const c=i[0];if(c&&c[0]){const L=c[0],R=c[1]||c[0];for(let k=0;k<L.length;k++){this.b[this.n++]=(L[k]+R[k])*.5;if(this.n===${HOP}){this.port.postMessage(this.b.slice());this.n=0}}}return true}}registerProcessor('bo-tap',P)`;workletURL=URL.createObjectURL(new Blob([code],{type:'application/javascript'}))}
-  await audioCtx.audioWorklet.addModule(workletURL);
+  if(!track){stopListening(true);$('listenState').textContent='No shared audio track. Re-share the game tab and enable “Share tab audio”.';return}
+  // use the browser's native sample rate: forcing a different one makes MediaStreamSource fail
+  audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state==='suspended')await audioCtx.resume();
+  SR=audioCtx.sampleRate;buildBands();
   const src=audioCtx.createMediaStreamSource(new MediaStream([track]));
-  const node=new AudioWorkletNode(audioCtx,'bo-tap');node.port.onmessage=e=>onChunk(e.data);
-  const mute=audioCtx.createGain();mute.gain.value=0;src.connect(node);node.connect(mute);mute.connect(audioCtx.destination);
+  const mute=audioCtx.createGain();mute.gain.value=0;mute.connect(audioCtx.destination);
+  let ok=false;
+  if(audioCtx.audioWorklet&&window.AudioWorkletNode){
+   try{
+    if(!workletURL){const code=`class P extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(${HOP});this.n=0}process(i){const c=i[0];if(c&&c[0]){const L=c[0],R=c[1]||c[0];for(let k=0;k<L.length;k++){this.b[this.n++]=(L[k]+R[k])*.5;if(this.n===${HOP}){this.port.postMessage(this.b.slice());this.n=0}}}return true}}registerProcessor('bo-tap',P)`;workletURL=URL.createObjectURL(new Blob([code],{type:'application/javascript'}))}
+    await audioCtx.audioWorklet.addModule(workletURL);
+    const node=new AudioWorkletNode(audioCtx,'bo-tap');node.port.onmessage=e=>onChunk(e.data);
+    src.connect(node);node.connect(mute);procNode=node;ok=true;
+   }catch(err){console.warn('AudioWorklet unavailable, falling back',err)}
+  }
+  if(!ok){ // fallback for pages where the worklet can't load
+   const sp=audioCtx.createScriptProcessor(HOP,2,1);
+   sp.onaudioprocess=e=>{const L=e.inputBuffer.getChannelData(0),R=e.inputBuffer.numberOfChannels>1?e.inputBuffer.getChannelData(1):L;const out=new Float32Array(HOP);for(let k=0;k<HOP;k++)out[k]=(L[k]+R[k])*.5;onChunk(out)};
+   src.connect(sp);sp.connect(mute);procNode=sp;
+  }
+  if(template&&template.sr&&Math.abs(template.sr-SR)>1){template=null;try{localStorage.removeItem(TEMPLATE_KEY)}catch(e){}}
   ring=[];peakHold=0;lastTrigger=0;
   $('listen').textContent='Stop audio trigger';
   $('listenState').textContent=template?'Listening for your warcry. You can switch to the game now.':'Listening. Teach it your warcry below, then switch to the game.';
-  stream.getTracks().forEach(t=>t.addEventListener('ended',stopListening));
+  stream.getTracks().forEach(t=>t.addEventListener('ended',()=>stopListening()));
   refreshLearnUI();
- }catch(e){stopListening();$('listenState').textContent=e.name==='NotAllowedError'?'Audio sharing was cancelled or blocked.':'Could not start audio capture. Try sharing a browser tab with audio.'}
+ }catch(e){
+  const msg=e&&e.name==='NotAllowedError'?'Audio sharing was cancelled or blocked.':null;
+  stopListening(true);
+  if(msg)$('listenState').textContent=msg;else showErr('Could not start audio capture',e);
+ }
 }
 $('listen').addEventListener('click',enableListening);
+window.addEventListener('error',ev=>{const l=$('listenState');if(l)l.textContent='Script error: '+ev.message});
 loadTemplate();refreshLearnUI();updateDuration();
 </script>
 </body>
