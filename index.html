@@ -41,6 +41,13 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .listenrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .listenrow p{margin:0;max-width:450px;font:12px/1.5 Arial,sans-serif;color:#6b5435}
 #listenState{font:700 11px Arial,sans-serif;color:#704b22;margin-top:8px;min-height:16px}
+input[type=range]{padding:0;border:0;background:none;box-shadow:none;accent-color:#7d241d}
+.learnrow{margin-top:14px;padding-top:12px;border-top:1px dashed #9c7845}
+.learnrow .btns{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
+.meter{height:9px;border:1px solid #8b6b3e;background:#92764c33;position:relative;margin-top:6px}
+#meterFill{height:100%;width:0;background:#657443}
+#meterThresh{position:absolute;top:-3px;bottom:-3px;width:2px;background:#7d241d}
+.sensrow{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;margin-top:12px}
 footer{position:relative;z-index:1;text-align:center;margin-top:22px;font:11px/1.5 Arial,sans-serif;color:#795f3a}
 @media(max-width:520px){.controls{grid-template-columns:1fr}.synergy{grid-column:auto}.parchment{padding:25px 19px}.shell{padding:9px}}
 </style>
@@ -96,10 +103,24 @@ footer{position:relative;z-index:1;text-align:center;margin-top:22px;font:11px/1
   <section class="extras">
    <h2>Optional · Listen for the warcry</h2>
    <div class="listenrow">
-    <p>Share your Diablo II game tab with audio. The timer will watch for a strong sound burst and start automatically. This is a best-effort sound trigger, not true recognition of the Battle Orders voice line.</p>
+    <p>Share your Diablo II game tab with audio. The timer listens in the background and starts when it hears the sound you taught it. Teach it once: cast Battle Orders while it is listening, and it remembers your warcry from then on.</p>
     <button id="listen" class="secondary">Enable audio trigger</button>
    </div>
    <div id="listenState">Audio trigger is off.</div>
+   <div class="learnrow">
+    <div class="btns">
+     <button id="learn" class="secondary" disabled>Teach the warcry</button>
+     <button id="forget" class="secondary" disabled>Forget sound</button>
+    </div>
+    <div id="learnState" class="smallnote">No warcry learned yet. Enable the audio trigger first, then teach it.</div>
+    <div class="sensrow">
+     <label for="sens">Strictness</label>
+     <input type="range" id="sens" min="55" max="95" value="78">
+     <span id="sensVal" class="smallnote">0.78</span>
+    </div>
+    <div class="meter"><div id="meterFill"></div><div id="meterThresh"></div></div>
+    <p class="smallnote">Live match meter: when the bar crosses the red line, the timer starts. Raise strictness if other sounds trigger it, lower it if your warcry gets missed.</p>
+   </div>
   </section>
   <footer>Battle Orders duration: 30s at level 1, +10s per skill level, plus 5s per hard point in Shout and Battle Command. Your +skills are included in the BO level selector.</footer>
  </section>
@@ -112,16 +133,103 @@ for(let i=0;i<=20;i++){for(const s of [shout,bc]){const o=document.createElement
 bo.value=20;
 function totalSeconds(){return 30+10*(Number(bo.value)-1)+5*(Number(shout.value)+Number(bc.value))}
 function fmt(sec){sec=Math.max(0,Math.ceil(sec));return `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`}
-let endAt=0, total=0, raf=0, running=false, stream=null, audioCtx=null, analyser=null, audioFrame=0, noiseFloor=0, lastTrigger=0;
+let endAt=0, total=0, raf=0, running=false, stream=null, audioCtx=null;
 function updateDuration(){const s=totalSeconds();$('durationLabel').textContent=fmt(s);if(!running){$('time').textContent=fmt(s);$('progress').style.width='100%'}}
 [bo,shout,bc].forEach(x=>x.addEventListener('change',updateDuration));
-function tick(){const left=Math.max(0,(endAt-performance.now())/1000);$('time').textContent=fmt(left);$('progress').style.width=`${Math.max(0,left/total*100)}%`;if(left<=0){running=false;$('status').textContent='Battle Orders has expired. Recast!';$('progress').style.width='0%';chime();return}raf=requestAnimationFrame(tick)}
-function startTimer(source='manual'){cancelAnimationFrame(raf);total=totalSeconds();endAt=performance.now()+total*1000;running=true;$('status').textContent=source==='audio'?'Warcry detected — timer started.':'The warcry echoes…';tick()}
+function finish(){if(!running)return;running=false;cancelAnimationFrame(raf);$('time').textContent='00:00';$('status').textContent='Battle Orders has expired. Recast!';$('progress').style.width='0%';chime()}
+function tick(){const left=Math.max(0,(endAt-performance.now())/1000);$('time').textContent=fmt(left);$('progress').style.width=`${Math.max(0,left/total*100)}%`;if(left<=0){finish();return}raf=requestAnimationFrame(tick)}
+// background tabs pause animation frames, so also check expiry on a plain interval
+setInterval(()=>{if(running&&performance.now()>=endAt)finish()},250);
+function startTimer(source='manual'){cancelAnimationFrame(raf);total=totalSeconds();endAt=performance.now()+total*1000;running=true;$('status').textContent=source==='audio'?'Warcry recognised — timer started.':'The warcry echoes…';tick()}
 function resetTimer(){running=false;cancelAnimationFrame(raf);updateDuration();$('status').textContent='Ready when you are, hero.'}
 function chime(){try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;const c=new C();[0,0.22,0.44].forEach((d,i)=>{const o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=[784,988,1175][i];g.gain.setValueAtTime(.0001,c.currentTime+d);g.gain.exponentialRampToValueAtTime(.22,c.currentTime+d+.025);g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+d+.42);o.connect(g);g.connect(c.destination);o.start(c.currentTime+d);o.stop(c.currentTime+d+.45)});setTimeout(()=>c.close(),1200)}catch(e){}}
 $('start').addEventListener('click',()=>startTimer());
 $('reset').addEventListener('click',resetTimer);
-function stopListening(){if(audioFrame)cancelAnimationFrame(audioFrame);audioFrame=0;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;if(audioCtx)audioCtx.close();audioCtx=null;analyser=null;$('listen').textContent='Enable audio trigger';$('listenState').textContent='Audio trigger is off.'}
+
+/* ================= Sound recognition =================
+   Audio is cut into 1024-sample frames (hop 512). Each frame becomes a 24-band
+   log-spectrum with its average removed, so it describes the *shape* of the
+   sound and not how loud it is. A learned warcry is a short sequence of those
+   frames; we slide it along the live audio and score the similarity.        */
+const SR=44100, N=1024, HOP=512, NB=24, TEMPLATE_KEY='bo-warcry-template-v1', SENS_KEY='bo-warcry-strictness';
+const hann=new Float32Array(N);for(let i=0;i<N;i++)hann[i]=.5-.5*Math.cos(2*Math.PI*i/(N-1));
+const edges=[];for(let i=0;i<=NB;i++)edges.push(150*Math.pow(9000/150,i/NB));
+const bandBins=[];for(let b=0;b<NB;b++){const lo=Math.max(1,Math.floor(edges[b]*N/SR));const hi=Math.max(lo+1,Math.floor(edges[b+1]*N/SR));bandBins.push([lo,hi])}
+// radix-2 FFT
+const rev=new Uint16Array(N);for(let i=0;i<N;i++){let r=0,x=i;for(let b=0;b<10;b++){r=(r<<1)|(x&1);x>>=1}rev[i]=r}
+const cosT=new Float32Array(N/2),sinT=new Float32Array(N/2);for(let i=0;i<N/2;i++){cosT[i]=Math.cos(2*Math.PI*i/N);sinT[i]=-Math.sin(2*Math.PI*i/N)}
+function fft(re,im){for(let i=0;i<N;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+ for(let size=2;size<=N;size<<=1){const half=size>>1,step=N/size;for(let i=0;i<N;i+=size){for(let j=0,k=0;j<half;j++,k+=step){const a=i+j,b=a+half;const tr=re[b]*cosT[k]-im[b]*sinT[k],ti=re[b]*sinT[k]+im[b]*cosT[k];re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti}}}}
+const fre=new Float32Array(N),fim=new Float32Array(N),win=new Float32Array(N);
+function analyseFrame(){ // win -> {f: unit-length mean-removed log bands, e: mean-square energy}
+ let e=0;for(let i=0;i<N;i++){e+=win[i]*win[i];fre[i]=win[i]*hann[i];fim[i]=0}e/=N;fft(fre,fim);
+ const f=new Float32Array(NB);let mean=0;
+ for(let b=0;b<NB;b++){let p=0;const [lo,hi]=bandBins[b];for(let k=lo;k<hi;k++)p+=fre[k]*fre[k]+fim[k]*fim[k];f[b]=Math.log(p/(hi-lo)+1e-6);mean+=f[b]}
+ mean/=NB;let n=0;for(let b=0;b<NB;b++){f[b]-=mean;n+=f[b]*f[b]}n=Math.sqrt(n)||1;for(let b=0;b<NB;b++)f[b]/=n;
+ return{f,e}}
+
+let template=null; // {frames:[Float32Array], w:[weights], wsum}
+function loadTemplate(){try{const t=JSON.parse(localStorage.getItem(TEMPLATE_KEY)||'null');if(t&&t.frames&&t.frames.length){template=buildTemplate(t.frames.map(a=>Float32Array.from(a)),t.energy)}}catch(e){}}
+function buildTemplate(frames,energy){const peak=Math.max(...energy);const w=energy.map(e=>Math.sqrt(e/peak));return{frames,energy,w,wsum:w.reduce((a,b)=>a+b,0)}}
+function saveTemplate(){try{localStorage.setItem(TEMPLATE_KEY,JSON.stringify({frames:template.frames.map(a=>Array.from(a,v=>+v.toFixed(4))),energy:template.energy}))}catch(e){}}
+function refreshLearnUI(){
+ const on=!!stream;$('learn').disabled=!on&&true;$('learn').disabled=!on;$('forget').disabled=!template;
+ $('learn').textContent=learning?'Cancel teaching':(template?'Teach again':'Teach the warcry');
+ if(!learning)$('learnState').textContent=template?`Warcry learned (${(template.frames.length*HOP/SR).toFixed(1)}s). ${on?'Listening for it.':'Enable the audio trigger to use it.'}`:(on?'No warcry learned yet. Press “Teach the warcry”, then cast Battle Orders in the game.':'No warcry learned yet. Enable the audio trigger first, then teach it.')}
+
+// sensitivity
+const sens=$('sens');sens.value=localStorage.getItem(SENS_KEY)||78;
+function threshold(){return Number(sens.value)/100}
+function drawThresh(){$('sensVal').textContent=threshold().toFixed(2);$('meterThresh').style.left=`${Math.max(0,(threshold()-.3)/.7*100)}%`}
+sens.addEventListener('input',()=>{drawThresh();try{localStorage.setItem(SENS_KEY,sens.value)}catch(e){}});drawThresh();
+
+let learning=false, learnPhase=0, learnFrames=[], learnEnergy=[], preroll=[], ring=[], lastTrigger=0, noise=1e-6, prevChunk=new Float32Array(HOP), peakHold=0, lastMeter=0;
+const MAX_LEARN_FRAMES=Math.round(2.2*SR/HOP);
+
+function onChunk(chunk){
+ win.set(prevChunk,0);win.set(chunk,HOP);prevChunk=chunk;
+ const fr=analyseFrame();const now=performance.now();
+ if(learning){learnStep(fr);return}
+ // live matching
+ ring.push(fr);if(!template){return}
+ const L=template.frames.length;if(ring.length>L)ring.shift();if(ring.length<L)return;
+ let s=0;for(let i=0;i<L;i++){const t=template.frames[i],x=ring[i].f;let d=0;for(let b=0;b<NB;b++)d+=t[b]*x[b];s+=template.w[i]*d}
+ let score=s/template.wsum;
+ // the window must actually contain sound near the loudest part of the template
+ let loud=0;for(let i=0;i<L;i++)loud=Math.max(loud,ring[i].e);if(loud<2e-5)score=0;
+ peakHold=Math.max(peakHold*.96,score);
+ if(now-lastMeter>80){lastMeter=now;$('meterFill').style.width=`${Math.max(0,Math.min(100,(peakHold-.3)/.7*100))}%`;$('meterFill').style.background=peakHold>=threshold()?'#7d241d':'#657443'}
+ if(score>=threshold()&&now-lastTrigger>3500){lastTrigger=now;startTimer('audio');$('listenState').textContent=`Warcry recognised (match ${score.toFixed(2)}). Still listening.`}
+}
+function startLearning(){
+ learning=true;learnPhase=0;learnFrames=[];learnEnergy=[];preroll=[];noise=1e-6;
+ $('learnState').textContent='Listening… cast Battle Orders in the game now. Do it somewhere quiet, such as town.';refreshLearnUI()}
+function cancelLearning(msg){learning=false;ring=[];if(msg)$('learnState').textContent=msg;refreshLearnUI()}
+function learnStep(fr){
+ if(learnPhase===0){
+  preroll.push(fr);if(preroll.length>3)preroll.shift();
+  noise=noise===1e-6?fr.e:noise*.98+fr.e*.02;
+  if(fr.e>Math.max(noise*8,4e-5)){learnPhase=1;learnFrames=preroll.map(p=>p.f);learnEnergy=preroll.map(p=>p.e);$('learnState').textContent='Got it, recording the warcry…'}
+  return}
+ learnFrames.push(fr.f);learnEnergy.push(fr.e);
+ if(learnFrames.length>=MAX_LEARN_FRAMES){
+  const peak=Math.max(...learnEnergy);let a=0,b=learnEnergy.length-1;
+  while(a<b&&learnEnergy[a]<peak*.03)a++;while(b>a&&learnEnergy[b]<peak*.03)b--;
+  if(b-a<12){cancelLearning('That sound was too short. Press “Teach the warcry” and try again.');return}
+  template=buildTemplate(learnFrames.slice(a,b+1),learnEnergy.slice(a,b+1));saveTemplate();
+  learning=false;ring=[];peakHold=0;refreshLearnUI();
+  startTimer('audio');$('status').textContent='Warcry learned — timer started.'}
+}
+$('learn').addEventListener('click',()=>{if(learning)cancelLearning('Teaching cancelled.');else if(stream)startLearning()});
+$('forget').addEventListener('click',()=>{template=null;try{localStorage.removeItem(TEMPLATE_KEY)}catch(e){}ring=[];peakHold=0;$('meterFill').style.width='0';refreshLearnUI()});
+
+/* ================= Audio capture ================= */
+let workletURL=null;
+function stopListening(){
+ learning=false;
+ if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
+ if(audioCtx)audioCtx.close();audioCtx=null;
+ $('listen').textContent='Enable audio trigger';$('listenState').textContent='Audio trigger is off.';$('meterFill').style.width='0';refreshLearnUI()}
 async function enableListening(){
  if(stream){stopListening();return}
  if(!navigator.mediaDevices?.getDisplayMedia){$('listenState').textContent='This browser does not support tab audio capture. Try desktop Chrome or Edge.';return}
@@ -129,23 +237,22 @@ async function enableListening(){
   stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
   const track=stream.getAudioTracks()[0];
   if(!track){stopListening();$('listenState').textContent='No shared audio track. Re-share the game tab and enable “Share tab audio”.';return}
-  audioCtx=new (window.AudioContext||window.webkitAudioContext)();
-  const src=audioCtx.createMediaStreamSource(stream);analyser=audioCtx.createAnalyser();analyser.fftSize=1024;src.connect(analyser);
-  const data=new Uint8Array(analyser.fftSize);noiseFloor=0;lastTrigger=0;
-  $('listen').textContent='Stop audio trigger';$('listenState').textContent='Listening to shared tab audio. Keep this page open.';
+  audioCtx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:SR});
+  if(!audioCtx.audioWorklet){stopListening();$('listenState').textContent='This browser lacks AudioWorklet support. Try a recent Chrome or Edge.';return}
+  if(!workletURL){const code=`class P extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(${HOP});this.n=0}process(i){const c=i[0];if(c&&c[0]){const L=c[0],R=c[1]||c[0];for(let k=0;k<L.length;k++){this.b[this.n++]=(L[k]+R[k])*.5;if(this.n===${HOP}){this.port.postMessage(this.b.slice());this.n=0}}}return true}}registerProcessor('bo-tap',P)`;workletURL=URL.createObjectURL(new Blob([code],{type:'application/javascript'}))}
+  await audioCtx.audioWorklet.addModule(workletURL);
+  const src=audioCtx.createMediaStreamSource(new MediaStream([track]));
+  const node=new AudioWorkletNode(audioCtx,'bo-tap');node.port.onmessage=e=>onChunk(e.data);
+  const mute=audioCtx.createGain();mute.gain.value=0;src.connect(node);node.connect(mute);mute.connect(audioCtx.destination);
+  ring=[];peakHold=0;lastTrigger=0;
+  $('listen').textContent='Stop audio trigger';
+  $('listenState').textContent=template?'Listening for your warcry. You can switch to the game now.':'Listening. Teach it your warcry below, then switch to the game.';
   stream.getTracks().forEach(t=>t.addEventListener('ended',stopListening));
-  const sample=()=>{
-   if(!analyser)return;analyser.getByteTimeDomainData(data);let sum=0;for(let i=0;i<data.length;i++){const v=(data[i]-128)/128;sum+=v*v}
-   const rms=Math.sqrt(sum/data.length);noiseFloor=noiseFloor===0?rms:noiseFloor*.985+rms*.015;
-   const threshold=Math.max(.035,noiseFloor*3.2);
-   const now=performance.now();
-   if(rms>threshold&&rms>.045&&now-lastTrigger>3500){lastTrigger=now;startTimer('audio');}
-   audioFrame=requestAnimationFrame(sample);
-  };sample();
+  refreshLearnUI();
  }catch(e){stopListening();$('listenState').textContent=e.name==='NotAllowedError'?'Audio sharing was cancelled or blocked.':'Could not start audio capture. Try sharing a browser tab with audio.'}
 }
 $('listen').addEventListener('click',enableListening);
-updateDuration();
+loadTemplate();refreshLearnUI();updateDuration();
 </script>
 </body>
 </html>
